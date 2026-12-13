@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import zipfile
@@ -477,23 +478,26 @@ def test_update_follows_a_moved_room_environment(tmp_path, site, course):
 def test_lab_runs_jupyter_from_the_folder_environment(tmp_path, site, mode):
     calls = []
     course_obj = Course(
-        show=lambda _: None, run=lambda cmd, cwd: calls.append((cmd, cwd)) or 0
+        show=lambda _: None,
+        run=lambda cmd, cwd, env=None: calls.append((cmd, cwd, env)) or 0,
     )
     shared = shared_env(tmp_path / "room")
     url = publish(site, V1, shared_env=str(shared))
     folder = tmp_path / "work"
     course_obj.init(url, folder, sync=False, own_env=mode == "own")
     assert course_obj.lab(folder) == 0
-    ((command, cwd),) = calls
+    ((command, cwd, env),) = calls
     assert cwd == folder
     if mode == "shared":
+        # jupyterlab directly, the environment's bin/ first in PATH: not the
+        # `jupyter` launcher, which may pick a broken jupyter-lab in PATH
         assert command == [
             str(shared / "bin" / "python"),
             "-m",
-            "jupyter",
-            "lab",
+            "jupyterlab",
             "notebooks",
         ]
+        assert env["PATH"].split(os.pathsep)[0] == str(shared / "bin")
     else:
         assert command == ["uv", "run", "jupyter", "lab", "notebooks"]
 

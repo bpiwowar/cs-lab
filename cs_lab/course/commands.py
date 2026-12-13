@@ -352,7 +352,16 @@ class Course:
                     f"the shared environment {env} is not on this machine "
                     "(this folder was set up in a teaching room)"
                 )
-            command = [str(env / "bin" / "python"), "-m", "jupyter", "lab", *args]
+            # `jupyterlab` itself, not the `jupyter` launcher: the launcher
+            # looks its subcommands up in PATH first, where a room machine may
+            # have broken ones (PPTI: /usr/local/bin/jupyter-* on a removed
+            # Python). The environment's bin/ first in PATH too, for the
+            # terminals and the commands started from JupyterLab.
+            command = [str(env / "bin" / "python"), "-m", "jupyterlab", *args]
+            path = os.pathsep.join(
+                p for p in (str(env / "bin"), os.environ.get("PATH", "")) if p
+            )
+            return self.run(command, folder.root, {**os.environ, "PATH": path})
         else:
             if shutil.which("uv") is None:
                 raise CourseError("uv is not installed: https://docs.astral.sh/uv/")
