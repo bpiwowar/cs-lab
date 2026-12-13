@@ -649,6 +649,15 @@ def cmd_course_lab(args: argparse.Namespace) -> int:
     return _course(args).lab(args.directory, args.lab_args)
 
 
+def cmd_course_run(args: argparse.Namespace) -> int:
+    return _course(args).run_in(args.directory, args.run_args)
+
+
+def cmd_course_activate(args: argparse.Namespace) -> int:
+    print(_course(args).activate(args.directory))
+    return 0
+
+
 def cmd_course_status(args: argparse.Namespace) -> int:
     return _course(args).status(args.directory, offline=args.offline)
 
@@ -742,6 +751,33 @@ def add_course_parser(groups) -> None:
         help="passed to `jupyter lab` (default: the notebooks/ directory)",
     )
     p_lab.set_defaults(func=cmd_course_lab)
+
+    p_run = sub.add_parser(
+        "run",
+        help="a command in the folder's environment, e.g. `run python script.py`",
+    )
+    p_run.add_argument(
+        "-C",
+        "--directory",
+        type=Path,
+        default=Path("."),
+        help="the course folder (default: here)",
+    )
+    p_run.add_argument("run_args", nargs=argparse.REMAINDER, help="the command")
+    p_run.set_defaults(func=cmd_course_run)
+
+    p_activate = sub.add_parser(
+        "activate",
+        help='the folder\'s environment in this shell: eval "$(cs-lab course activate)"',
+        description=(
+            "Print the shell lines that make the folder's environment the "
+            "shell's (its bin/activate; `deactivate` undoes it). A command "
+            "cannot change the shell that started it: evaluate what it "
+            'prints, eval "$(uvx cs-lab course activate)" (bash, zsh).'
+        ),
+    )
+    p_activate.add_argument("directory", nargs="?", type=Path, default=Path("."))
+    p_activate.set_defaults(func=cmd_course_activate)
 
     p_status = sub.add_parser("status", help="the folder's release, and your changes")
     p_status.add_argument("directory", nargs="?", type=Path, default=Path("."))

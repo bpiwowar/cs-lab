@@ -51,6 +51,8 @@ into a folder a student can work in and still update:
 uvx cs-lab course init https://example.org/course/practical/  # -> ./<course name>
 cd <course name>
 uvx cs-lab course lab             # JupyterLab, from the folder's environment
+uvx cs-lab course run python x.py  # any command, in the folder's environment
+eval "$(uvx cs-lab course activate)"  # that environment in this shell (bash, zsh)
 uvx cs-lab course update          # later, whenever the course says so
 uvx cs-lab course status          # the release you have, what you changed
 uvx cs-lab env                    # which Python and cache the notebooks use

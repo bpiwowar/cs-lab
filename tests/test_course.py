@@ -499,7 +499,7 @@ def test_lab_runs_jupyter_from_the_folder_environment(tmp_path, site, mode):
         ]
         assert env["PATH"].split(os.pathsep)[0] == str(shared / "bin")
     else:
-        assert command == ["uv", "run", "jupyter", "lab", "notebooks"]
+        assert command == ["uv", "run", "python", "-m", "jupyterlab", "notebooks"]
 
 
 def test_lab_says_when_the_room_environment_is_missing(tmp_path, site, course):
@@ -567,10 +567,75 @@ def test_lab_points_an_own_environment_at_the_room_cache(tmp_path, site, monkeyp
     monkeypatch.delenv("CS_LAB_CACHE_LOCK", raising=False)
     assert course_obj.lab(folder) == 0
     ((command, env),) = calls
-    assert command[:3] == ["uv", "run", "jupyter"]
+    assert command[:5] == ["uv", "run", "python", "-m", "jupyterlab"]
     assert env["CS_LAB_CACHE_PATH"] == str(cache)
     assert env["IR_DATASETS_HOME"] == f"{cache}/ir_datasets"
     assert env["CS_LAB_CACHE_LOCK"] == str((folder / "resources.lock").resolve())
+
+
+def test_run_uses_the_shared_environment(tmp_path, site):
+    calls = []
+    course_obj = Course(
+        show=lambda _: None,
+        run=lambda cmd, cwd, env=None: calls.append((cmd, cwd, env)) or 0,
+    )
+    shared = shared_env(tmp_path / "room")
+    url = publish(site, V1, shared_env=str(shared))
+    folder = tmp_path / "work"
+    course_obj.init(url, folder, sync=False)
+    assert course_obj.run_in(folder, ["python", "script.py"]) == 0
+    assert course_obj.run_in(folder, ["make"]) == 0
+    (python, cwd, env), (make, _, _) = calls
+    assert python == [str(shared / "bin" / "python"), "script.py"]
+    assert make == ["make"]  # not in the environment: looked up in PATH
+    assert cwd == folder
+    assert env["VIRTUAL_ENV"] == str(shared)
+    assert env["PATH"].split(os.pathsep)[0] == str(shared / "bin")
+
+
+def test_run_uses_uv_run_with_an_own_environment(tmp_path, site, course):
+    course_obj, _ = course
+    calls = []
+    course_obj.run = lambda cmd, cwd, env=None: calls.append(cmd) or 0
+    url = publish(site, V1)
+    folder = tmp_path / "work"
+    course_obj.init(url, folder, sync=False)
+    assert course_obj.run_in(folder, ["python", "script.py"]) == 0
+    assert calls == [["uv", "run", "python", "script.py"]]
+    with pytest.raises(CourseError):
+        course_obj.run_in(folder, [])
+
+
+def test_activate_sources_the_shared_environment(tmp_path, site, course):
+    course_obj, _ = course
+    shared = shared_env(tmp_path / "room env")
+    url = publish(site, V1, shared_env=str(shared))
+    folder = tmp_path / "work"
+    course_obj.init(url, folder, sync=False)
+    assert course_obj.activate(folder) == (f"source '{shared / 'bin' / 'activate'}'")
+
+
+def test_activate_an_own_environment_with_the_room_cache(
+    tmp_path, site, course, monkeypatch
+):
+    course_obj, lines = course
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    url = publish(site, V1, shared_cache=str(cache))
+    folder = tmp_path / "work"
+    course_obj.init(url, folder, sync=False)
+    monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
+    monkeypatch.delenv("CS_LAB_CACHE_PATH", raising=False)
+    monkeypatch.delenv("IR_DATASETS_HOME", raising=False)
+    with pytest.raises(CourseError, match="uv sync"):
+        course_obj.activate(folder)
+    shared_env(folder / ".venv")
+    shown = len(lines)
+    script = course_obj.activate(folder).splitlines()
+    assert script[0] == f"source {folder / '.venv' / 'bin' / 'activate'}"
+    assert f"export CS_LAB_CACHE_PATH={cache}" in script
+    assert f"export IR_DATASETS_HOME={cache}/ir_datasets" in script
+    assert len(lines) == shown  # nothing else on stdout: it is eval'ed
 
 
 # ---- several rooms ----------------------------------------------------------

@@ -1,4 +1,4 @@
-"""``cs-lab course init / update / status``.
+"""``cs-lab course init / update / status / lab / run / activate``.
 
 An update never merges silently into what the student wrote unless they ask:
 files they did not touch are replaced, files the course did not change are
@@ -17,13 +17,16 @@ a choice, ``new``: it never touches the student's file.
 The same commands work in a teaching room and at home: a release can name the
 room's shared environment (``shared_env``), and ``init`` uses it when it is
 there — otherwise the folder gets an environment of its own. ``lab`` starts
-JupyterLab from whichever the folder uses.
+JupyterLab from whichever the folder uses, ``run`` any command, and
+``activate`` prints what makes it the shell's (``eval "$(cs-lab course
+activate)"``).
 """
 
 from __future__ import annotations
 
 import datetime
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -341,37 +344,85 @@ class Course:
     def lab(self, directory: Path = Path("."), args: Sequence[str] = ()) -> int:
         """JupyterLab, from the folder's environment (shared or its own)."""
         folder = Folder(directory)
-        config = folder.load()
         args = list(args)
         if not args and (folder.root / "notebooks").is_dir():
             args = ["notebooks"]
+        # `jupyterlab` itself, not the `jupyter` launcher: the launcher looks
+        # its subcommands up in PATH first, where a room machine may have
+        # broken ones (PPTI: /usr/local/bin/jupyter-* on a removed Python).
+        return self.run_in(folder.root, ["python", "-m", "jupyterlab", *args])
+
+    def run_in(self, directory: Path, command: Sequence[str]) -> int:
+        """``command`` in the folder's environment, from the folder: the shared
+        environment's bin/ first in PATH, or ``uv run`` with one's own."""
+        if not command:
+            raise CourseError("which command? e.g. `cs-lab course run python`")
+        folder = Folder(directory)
+        config = folder.load()
         if config.mode == "shared":
-            env = Path(config.shared_env)
+            env = self.shared_env(config)
+            command = list(command)
+            # the environment's own program when it has one: the PATH of the
+            # child is not where this process looks commands up everywhere
+            if (env / "bin" / command[0]).exists():
+                command[0] = str(env / "bin" / command[0])
+            return self.run(command, folder.root, self.environ(folder, config, env))
+        if shutil.which("uv") is None:
+            raise CourseError("uv is not installed: https://docs.astral.sh/uv/")
+        environ = self.cache_environ(folder, config)
+        if environ is not None:
+            return self.run(["uv", "run", *command], folder.root, environ)
+        return self.run(["uv", "run", *command], folder.root)
+
+    def activate(self, directory: Path = Path(".")) -> str:
+        """The shell lines that make the folder's environment the current one,
+        for ``eval "$(cs-lab course activate)"``: its bin/activate (hence
+        ``deactivate``), and the room's cache with one's own environment."""
+        folder = Folder(directory)
+        config = folder.load()
+        if config.mode == "shared":
+            env = self.shared_env(config)
+        else:
+            env = Path(
+                os.environ.get("UV_PROJECT_ENVIRONMENT") or folder.root / ".venv"
+            )
+            if not env.is_absolute():
+                env = folder.root / env
             if not usable_env(env):
                 raise CourseError(
-                    f"the shared environment {env} is not on this machine "
-                    "(this folder was set up in a teaching room)"
+                    f"no environment in {env} yet: `uv sync` in {folder.root} "
+                    "(or `cs-lab course lab`) creates it"
                 )
-            # `jupyterlab` itself, not the `jupyter` launcher: the launcher
-            # looks its subcommands up in PATH first, where a room machine may
-            # have broken ones (PPTI: /usr/local/bin/jupyter-* on a removed
-            # Python). The environment's bin/ first in PATH too, for the
-            # terminals and the commands started from JupyterLab.
-            command = [str(env / "bin" / "python"), "-m", "jupyterlab", *args]
-            path = os.pathsep.join(
-                p for p in (str(env / "bin"), os.environ.get("PATH", "")) if p
-            )
-            return self.run(command, folder.root, {**os.environ, "PATH": path})
-        else:
-            if shutil.which("uv") is None:
-                raise CourseError("uv is not installed: https://docs.astral.sh/uv/")
-            command = ["uv", "run", "jupyter", "lab", *args]
-            environ = self.cache_environ(folder, config)
-            if environ is not None:
-                return self.run(command, folder.root, environ)
-        return self.run(command, folder.root)
+        lines = [f"source {shlex.quote(str(env / 'bin' / 'activate'))}"]
+        if config.mode != "shared":
+            environ = self.cache_environ(folder, config, quiet=True) or {}
+            for name in (ENV_PATH, "IR_DATASETS_HOME", ENV_LOCK):
+                if name in environ and environ[name] != os.environ.get(name):
+                    lines.append(f"export {name}={shlex.quote(environ[name])}")
+        return "\n".join(lines)
 
-    def cache_environ(self, folder: Folder, config: Config) -> Optional[Dict[str, str]]:
+    def shared_env(self, config: Config) -> Path:
+        env = Path(config.shared_env)
+        if not usable_env(env):
+            raise CourseError(
+                f"the shared environment {env} is not on this machine "
+                "(this folder was set up in a teaching room)"
+            )
+        return env
+
+    def environ(self, folder: Folder, config: Config, env: Path) -> Dict[str, str]:
+        """What activating ``env`` sets: VIRTUAL_ENV, its bin/ first in PATH."""
+        environ = dict(os.environ)
+        environ.pop("PYTHONHOME", None)
+        environ["VIRTUAL_ENV"] = str(env)
+        environ["PATH"] = os.pathsep.join(
+            p for p in (str(env / "bin"), environ.get("PATH", "")) if p
+        )
+        return environ
+
+    def cache_environ(
+        self, folder: Folder, config: Config, quiet: bool = False
+    ) -> Optional[Dict[str, str]]:
         """The environment pointing an own environment's notebooks at the
         room's cache (and the folder's lock), or None when there is none."""
         if not usable_cache(config.shared_cache):
@@ -383,7 +434,8 @@ class Course:
         lock = folder.root / "resources.lock"
         if lock.is_file():
             environ.setdefault(ENV_LOCK, str(lock.resolve()))
-        self.show(f"Models from the shared cache {cache}")
+        if not quiet:
+            self.show(f"Models from the shared cache {cache}")
         return environ
 
     def status(self, directory: Path = Path("."), offline: bool = False) -> int:
